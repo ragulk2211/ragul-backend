@@ -1,0 +1,321 @@
+// ============================================================
+// QRhino – Prisma Schema
+// Migrated from MongoDB/Mongoose to PostgreSQL + Prisma ORM
+// ============================================================
+// Run the following after any schema change:
+//   npx prisma migrate dev --name <descriptive-name>
+//   npx prisma db seed   (only on first setup or reseed)
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────────────────────────
+
+enum UserRole {
+  SUPERADMIN
+  ADMIN
+  STAFF
+  USER
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+  PENDING
+}
+
+enum OrganizationPlan {
+  FREE
+  BASIC
+  PRO
+  ENTERPRISE
+}
+
+enum OrganizationStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum QRType {
+  URL
+  VCARD
+  WIFI
+  TEXT
+  EMAIL
+  MENU
+  PAYMENT
+  SOCIAL
+  PHONE
+  SMS
+  EVENT
+  FEEDBACK
+}
+
+enum QRStatus {
+  ACTIVE
+  INACTIVE
+  EXPIRED
+  DRAFT
+}
+
+enum CampaignStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  REVOKED
+}
+
+enum Permission {
+  // SuperAdmin
+  MANAGE_USERS
+  MANAGE_ORGANIZATIONS
+  MANAGE_ALL_QR_CODES
+  MANAGE_ALL_CAMPAIGNS
+  VIEW_ALL_ANALYTICS
+  MANAGE_SETTINGS
+  MANAGE_AUDIT_LOGS
+
+  // Admin (org-scoped)
+  MANAGE_STAFF
+  MANAGE_ORG_USERS
+  MANAGE_QR_CODES
+  MANAGE_CAMPAIGNS
+  VIEW_ANALYTICS
+  MANAGE_RESTAURANT_SETTINGS
+
+  // Staff
+  CREATE_QR_CODES
+  VIEW_QR_CODES
+  VIEW_ANALYTICS_LIMITED
+  MANAGE_ASSIGNED_QR_CODES
+
+  // User (customer)
+  SCAN_QR_CODES
+  VIEW_PROFILE
+  VIEW_SCAN_HISTORY
+}
+
+// ─────────────────────────────────────────────────────────────
+// MODELS
+// ─────────────────────────────────────────────────────────────
+
+model User {
+  id             String    @id @default(cuid())
+  email          String    @unique
+  password       String // bcrypt hashed
+  name           String
+  phone          String?
+  avatar         String?   // URL to Cloudinary or local asset
+  role           UserRole  @default(USER)
+  status         UserStatus @default(PENDING)
+  isEmailVerified Boolean   @default(false)
+  lastLogin      DateTime?
+  refreshToken   String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  // ── Relations ──
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+
+  ownedOrganization   Organization[]? // User (ADMIN) who owns the organization
+  createdQRCodes      QRCode[]        @relation("CreatedBy")
+  scanLogs            ScanLog[]
+  auditLogs           AuditLog[]
+  invitationsSent     Invitation[]    @relation("InvitedBy")
+  invitationsReceived Invitation[]    @relation("InvitedUser")
+  permissions         RolePermission[]
+
+  @@map("users")
+  @@index([email])
+  @@index([organizationId])
+  @@index([role])
+}
+
+model Organization {
+  id          String          @id @default(cuid())
+  name        String
+  slug        String          @unique
+  logo        String?         // URL
+  description String?
+  plan        OrganizationPlan @default(FREE)
+  status      OrganizationStatus @default(ACTIVE)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  // ── Relations ──
+  ownerId String?
+  owner   User?         @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+
+  members     User[]          @relation("OrganizationMembers")
+  qrCodes     QRCode[]
+  campaigns   Campaign[]
+  invitations Invitation[]
+  auditLogs   AuditLog[]
+
+  @@map("organizations")
+  @@index([slug])
+  @@index([ownerId])
+  @@index([plan])
+}
+
+model QRCode {
+  id          String    @id @default(cuid())
+  title       String
+  type        QRType    @default(URL)
+  content     Json      // flexible payload depending on QR type
+  shortCode   String    @unique
+  qrImageUrl  String?   // URL to generated QR image
+  scansCount  Int       @default(0)
+  status      QRStatus  @default(DRAFT)
+  isActive    Boolean   @default(true)
+  expiresAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // ── Relations ──
+  createdById    String
+  createdBy      User       @relation("CreatedBy", fields: [createdById], references: [id], onDelete: Cascade)
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  campaignId     String?
+  campaign       Campaign?   @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+
+  scanLogs ScanLog[]
+
+  @@map("qr_codes")
+  @@index([shortCode])
+  @@index([organizationId])
+  @@index([campaignId])
+  @@index([createdById])
+  @@index([type])
+  @@index([status])
+}
+
+model Campaign {
+  id          String       @id @default(cuid())
+  name        String
+  description String?
+  startDate   DateTime?
+  endDate     DateTime?
+  status      CampaignStatus @default(DRAFT)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  // ── Relations ──
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdById    String
+  createdBy      User        @relation("CampaignCreator", fields: [createdById], references: [id], onDelete: Cascade)
+
+  qrCodes QRCode[]
+
+  @@map("campaigns")
+  @@index([organizationId])
+  @@index([createdById])
+  @@index([status])
+}
+
+model ScanLog {
+  id         String   @id @default(cuid())
+  qrCodeId   String
+  qrCode     QRCode   @relation(fields: [qrCodeId], references: [id], onDelete: Cascade)
+  scannedAt  DateTime @default(now())
+
+  // ── Device / Geo data ──
+  ipAddress String?
+  userAgent String?
+  location  Json?    // { lat, lng, city, country }
+  deviceType String? // mobile, tablet, desktop
+  browser   String?
+  os        String?
+
+  // ── Optional: link to authenticated user ──
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@map("scan_logs")
+  @@index([qrCodeId])
+  @@index([userId])
+  @@index([scannedAt])
+  @@index([ipAddress])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  action     String   // e.g. "CREATE", "UPDATE", "DELETE", "LOGIN", "LOGOUT"
+  entity     String   // e.g. "QRCode", "Campaign", "User", "Organization"
+  entityId   String?  // ID of the affected entity
+  metadata   Json?    // additional context (old values, new values, etc.)
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  @@map("audit_logs")
+  @@index([userId])
+  @@index([entity])
+  @@index([entityId])
+  @@index([createdAt])
+}
+
+model Invitation {
+  id            String           @id @default(cuid())
+  email         String
+  role          UserRole
+  organizationId String
+  organization  Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  token         String           @unique
+  status        InvitationStatus @default(PENDING)
+  invitedById   String
+  invitedBy     User             @relation("InvitedBy", fields: [invitedById], references: [id], onDelete: Cascade)
+  invitedUserId String?          // populated after user accepts
+  invitedUser   User?            @relation("InvitedUser", fields: [invitedUserId], references: [id], onDelete: SetNull)
+  expiresAt     DateTime
+  createdAt     DateTime         @default(now())
+
+  @@map("invitations")
+  @@index([email])
+  @@index([organizationId])
+  @@index([token])
+  @@index([status])
+}
+
+// ── Granular permissions per role per organization ──
+model RolePermission {
+  id            String       @id @default(cuid())
+  role          UserRole
+  permission    Permission
+  organizationId String?     // null = global (SUPERADMIN), set for org-scoped roles
+  organization  Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  // Link to user (optional – can also be used as a template)
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@map("role_permissions")
+  @@index([role])
+  @@index([permission])
+  @@index([organizationId])
+  @@unique([role, permission, organizationId])
+}
